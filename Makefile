@@ -79,8 +79,11 @@ VERIFY_PARSE_WAIT ?= 300
 # inside the worker) was the one place nothing read. A nightly went red on
 # `gold.fct_orders_run` and the CI log said exactly that and nothing else.
 #
-# `airflow tasks logs` takes the task BEFORE the run, which is the order that
-# surprises: dag_id, task_id, run_id.
+# IT READS THE LOG FILE, because Airflow 3 has no `airflow tasks logs`: the
+# first version of this called it, and every red after that printed the
+# `airflow tasks` usage text where the error belonged (Acceptance, 2026-12-08).
+# The file is <base_log_folder>/dag_id=/run_id=/task_id=/attempt=N.log; the
+# highest attempt is the one that decided the verdict.
 verify: ## Run a DAG and FAIL if it fails:  make verify DAG=contoso_daily
 # WHAT `trigger` ONLY LOOKED LIKE IT DID. Its help said "and wait" and it
 # returned the moment the run was queued, so NOTHING IN THIS REPOSITORY EVER
@@ -189,7 +192,7 @@ verify: ## Run a DAG and FAIL if it fails:  make verify DAG=contoso_daily
 	    "select task_id from task_instance where dag_id='$(DAG)' and run_id='$$run' and state='failed'" 2>/dev/null); do \
 	    echo ""; \
 	    echo "=== $$t (last 80 lines of its own log) ==="; \
-	    $(COMPOSE) exec -T airflow airflow tasks logs $(DAG) "$$t" "$$run" 2>/dev/null | tail -80 || true; \
+	    $(COMPOSE) exec -T airflow sh -s -- $(DAG) "$$run" "$$t" < $(CURDIR)/scripts/task-log.sh || true; \
 	  done; \
 	  exit 1
 
