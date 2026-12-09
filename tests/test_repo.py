@@ -12,6 +12,7 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
+import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -158,48 +159,61 @@ def test_a_release_with_an_ambiguous_dependency_pin_writes_nothing(tmp_path, mon
     assert versions.read_text(encoding="utf-8") == original
 
 
-def _task_log(tmp_path, *args):
-    import subprocess
-
-    env = {"PATH": "/usr/bin:/bin", "AIRFLOW_HOME": str(tmp_path)}
+def _task_log(tmp_path, *args, **env):
     script = ROOT / "scripts" / "task-log.sh"
+    env = {"PATH": "/usr/bin:/bin", "AIRFLOW_HOME": str(tmp_path), **env}
     # Fed on stdin, exactly as `make verify` feeds it to the container.
-    return subprocess.run(
-        ["sh", "-s", "--", *args],
-        stdin=script.open(),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    with script.open() as stdin:
+        return subprocess.run(
+            ["sh", "-s", "--", *args], stdin=stdin, env=env, capture_output=True, text=True
+        )
+
+
+def _write_log(tmp_path, relative, text):
+    path = tmp_path / "logs" / "dag_id=d" / "run_id=r" / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
 
 
 def test_a_failed_task_prints_its_own_log_from_the_deciding_attempt(tmp_path):
-    """Airflow 3 has no `airflow tasks logs`; calling it printed usage text
-    where the error belonged. The script reads the file, and attempt=10 must
-    beat attempt=2 even though it sorts first as text."""
-    d = tmp_path / "logs" / "dag_id=d" / "run_id=r" / "task_id=gold.t"
-    d.mkdir(parents=True)
-    (d / "attempt=2.log").write_text("attempt two\n")
-    (d / "attempt=10.log").write_text(
-        "".join(f"line {i}\n" for i in range(100)) + "Boom: the reason\n"
+    """attempt=10 must beat attempt=2 even though it sorts first as text."""
+    _write_log(tmp_path, "task_id=gold.t/attempt=2.log", "attempt two\n")
+    _write_log(
+        tmp_path,
+        "task_id=gold.t/attempt=10.log",
+        "".join(f"line {i}\n" for i in range(100)) + "Boom: the reason\n",
     )
-    r = _task_log(tmp_path, "d", "r", "gold.t")
+    r = _task_log(tmp_path, "d", "r", "gold.t", "-1")
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
     assert len(lines) == 80 and lines[-1] == "Boom: the reason"
     assert "attempt two" not in r.stdout
+    short = _task_log(tmp_path, "d", "r", "gold.t", TAIL="2")
+    assert short.stdout.splitlines() == ["line 99", "Boom: the reason"]
+
+
+def test_a_mapped_task_prints_the_log_of_the_index_that_failed(tmp_path):
+    """Airflow 3 puts each mapped instance's log under map_index=N/."""
+    _write_log(tmp_path, "task_id=land/map_index=0/attempt=1.log", "Boom: bad vendor\n")
+    _write_log(tmp_path, "task_id=land/map_index=1/attempt=1.log", "fine\n")
+    _write_log(tmp_path, "task_id=land_erp/attempt=1.log", "another task\n")
+    r = _task_log(tmp_path, "d", "r", "land", "0")
+    assert (r.returncode, r.stdout) == (0, "Boom: bad vendor\n"), r.stdout + r.stderr
 
 
 def test_a_task_with_no_log_says_where_it_looked(tmp_path):
-    r = _task_log(tmp_path, "d", "r", "gold.t")
+    r = _task_log(tmp_path, "d", "r", "gold.t", "3")
     assert r.returncode == 1
-    assert "no task log under" in r.stdout and "task_id=gold.t" in r.stdout
+    assert "no task log under" in r.stdout and "task_id=gold.t/map_index=3" in r.stdout
 
 
-def test_verify_does_not_call_the_command_airflow_3_removed():
+def test_verify_reads_the_failed_instance_through_the_script():
     makefile = (ROOT / "Makefile").read_text()
     recipes = [ln for ln in makefile.splitlines() if ln.startswith("\t")]
     assert not any("airflow tasks logs" in ln for ln in recipes), (
         "Airflow 3 has no `airflow tasks logs`; read the file via scripts/task-log.sh"
     )
-    assert "scripts/task-log.sh" in makefile
+    assert any("scripts/task-log.sh" in ln for ln in recipes)
+    assert any("task_id || '|' || map_index" in ln for ln in recipes), (
+        "without the map index a mapped task's log cannot be found"
+    )
