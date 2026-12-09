@@ -82,8 +82,8 @@ VERIFY_PARSE_WAIT ?= 300
 # IT READS THE LOG FILE, because Airflow 3 has no `airflow tasks logs`: the
 # first version of this called it, and every red after that printed the
 # `airflow tasks` usage text where the error belonged (Acceptance, 2026-12-08).
-# The file is <base_log_folder>/dag_id=/run_id=/task_id=/attempt=N.log; the
-# highest attempt is the one that decided the verdict.
+# The file is <base_log_folder>/dag_id=/run_id=/task_id=/[map_index=/]attempt=N.log;
+# the highest attempt is the one that decided the verdict.
 verify: ## Run a DAG and FAIL if it fails:  make verify DAG=contoso_daily
 # WHAT `trigger` ONLY LOOKED LIKE IT DID. Its help said "and wait" and it
 # returned the moment the run was queued, so NOTHING IN THIS REPOSITORY EVER
@@ -188,11 +188,15 @@ verify: ## Run a DAG and FAIL if it fails:  make verify DAG=contoso_daily
 	     where dag_id='$(DAG)' and run_id='$$run' and coalesce(state,'x') <> 'success' \
 	     order by (state = 'failed') desc, task_id;" 2>/dev/null || true; \
 	  echo "logs:  make logs"; \
-	  for t in $$($(COMPOSE) exec -T postgres psql -U airflow -d airflow -t -A -c \
-	    "select task_id from task_instance where dag_id='$(DAG)' and run_id='$$run' and state='failed'" 2>/dev/null); do \
+	  for row in $$($(COMPOSE) exec -T postgres psql -U airflow -d airflow -t -A -c \
+	    "select task_id || '|' || map_index from task_instance \
+	     where dag_id='$(DAG)' and run_id='$$run' and state='failed' \
+	     order by task_id, map_index" 2>/dev/null); do \
+	    t=$${row%|*}; i=$${row##*|}; \
 	    echo ""; \
-	    echo "=== $$t (last 80 lines of its own log) ==="; \
-	    $(COMPOSE) exec -T airflow sh -s -- $(DAG) "$$run" "$$t" < $(CURDIR)/scripts/task-log.sh || true; \
+	    echo "=== $$t, map index $$i (last 80 lines of its own log) ==="; \
+	    $(COMPOSE) exec -T airflow sh -s -- $(DAG) "$$run" "$$t" "$$i" \
+	      < "$(CURDIR)/scripts/task-log.sh" || true; \
 	  done; \
 	  exit 1
 
