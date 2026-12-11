@@ -136,6 +136,11 @@ jobs:
       # adoption run ended exactly that way, with no verdict and no diagnosis.
       # A settled stack finishes this DAG in seven to fifteen minutes; 1800s
       # is twice the worst of those and still leaves the job time to say why.
+      # WHO HELD THE LOCK. A gold model that waits 30s on one fails with SQL
+      # error 1222, and by then the holder may be gone, so sample from before
+      # the run and print what was seen after it, pass or fail.
+      - name: Start recording blocked Warehouse sessions
+        run: nohup make lock-report > "$RUNNER_TEMP/lock-report.txt" 2>&1 &
       - run: make verify DAG=contoso_daily VERIFY_TIMEOUT=1800 PRODUCT=../contoso-data-product-fabric-airflow3 SOURCES=../contoso-sources
       # BRING THE NUMBERS OUT OF THE WORKER. The DAG's `publish` task writes
       # them inside the container; without this step nothing outside can read
@@ -167,6 +172,9 @@ jobs:
       # dispatched one proves, and throwing that away would mean the pin only
       # ever advances when a cross-repository token happens to be working.
       - name: Adopt the version this run just verified
+        # MAIN ONLY. It pushes HEAD to main, so a run dispatched on a branch
+        # would push the branch's unreviewed commits there with the pin.
+        if: github.ref == 'refs/heads/main'
         env:
           VERSION: ${{ steps.target.outputs.version }}
         run: |
@@ -182,5 +190,8 @@ jobs:
           git pull --rebase --quiet origin main
           git push origin HEAD:main
           echo "adopted $VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: What blocked what
+        if: always()
+        run: cat "$RUNNER_TEMP/lock-report.txt" || true
       - if: always()
         run: make down

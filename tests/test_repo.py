@@ -217,3 +217,37 @@ def test_verify_reads_the_failed_instance_through_the_script():
     assert any("task_id || '|' || map_index" in ln for ln in recipes), (
         "without the map index a mapped task's log cannot be found"
     )
+
+
+# --- lock report ---------------------------------------------------------------
+
+def test_the_lock_report_says_it_connected_and_samples_blocked_requests(tmp_path):
+    """The script is fed on stdin to the sqlserver container; a stand-in sqlcmd
+    records what it was asked."""
+    fake = tmp_path / "sqlcmd"
+    fake.write_text('#!/bin/sh\nfor a; do last=$a; done\nprintf "%s\\n--end--\\n" "$last"\n')
+    fake.chmod(0o755)
+    env = {"PATH": "/usr/bin:/bin", "SQLCMD": str(fake), "MSSQL_SA_PASSWORD": "x"}
+    with (ROOT / "scripts" / "lock-report.sh").open() as stdin:
+        r = subprocess.run(["sh", "-s", "--", "0", "7", "2"], stdin=stdin, env=env,
+                           capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    asked = [q for q in r.stdout.split("--end--") if q.strip()]
+    assert len(asked) == 3 and "connected" in asked[0]
+    for sample in asked[1:]:
+        assert "blocking_session_id <> 0" in sample and "wait_time >= 7000" in sample
+        assert "blocker_last_sql" in sample and "open_transaction_count" in sample
+
+
+def test_the_acceptance_run_records_blockers_before_verify_and_prints_them_after():
+    raw = (ROOT / ".github" / "workflows" / "acceptance.yml").read_text(encoding="utf-8")
+    assert raw.index("make lock-report") < raw.index("run: make verify") < raw.index(
+        'cat "$RUNNER_TEMP/lock-report.txt"')
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "sh -s < scripts/lock-report.sh" in makefile
+
+
+def test_only_a_run_on_main_may_push_to_main():
+    raw = (ROOT / ".github" / "workflows" / "acceptance.yml").read_text(encoding="utf-8")
+    step = raw[raw.index("- name: Adopt the version"):raw.index("git push origin HEAD:main")]
+    assert "\n        if: github.ref == 'refs/heads/main'\n" in step

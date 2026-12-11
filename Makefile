@@ -24,7 +24,7 @@ PASSWORD_FILE := /opt/airflow/simple_auth_manager_passwords.json.generated
 COMPOSE := PRODUCT=$(PRODUCT_ABS) PRODUCT_NAME=$(PRODUCT_NAME) SOURCES=$(SOURCES_ABS) PWD=$(CURDIR) \
            docker compose -p $(PROJECT) -f docker-compose.yml -f $(FRAGMENT)
 
-.PHONY: help up down logs connections creds doctor sources trigger unpause verify snapshot lint test witness
+.PHONY: help up down logs connections creds doctor sources trigger unpause verify snapshot lint test witness lock-report
 help: ## This list
 	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t20
 
@@ -229,6 +229,9 @@ kill-runs: ## Mark every in-flight run of a DAG failed:  make kill-runs DAG=cont
 	   update dag_run set state='failed', end_date=now() \
 	    where dag_id='$(DAG)' and state in ('running','queued');" >/dev/null
 	@echo "platform: in-flight runs of $(DAG) ended"
+
+lock-report: ## Print Warehouse sessions blocked over 10s, until stopped
+	@$(COMPOSE) exec -T sqlserver sh -s < scripts/lock-report.sh
 
 down: ## Stop and remove everything, volumes included
 	$(COMPOSE) down -v
